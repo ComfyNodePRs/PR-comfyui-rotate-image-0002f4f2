@@ -50,7 +50,6 @@ class RotateImage:
                         "min": -360.0,
                         "max": 360.0,
                         "step": 0.1,
-                        "display": "number",
                     },
                 ),
                 "interpolation": (
