@@ -56,7 +56,7 @@ class RotateImage:
                 "interpolation": (
                     list(INTERPOLATION_METHODS.keys()),
                     {"default": DEFAULT_INTERPOLATION},
-                ),
+                ),  # COMBO: first element is the list of choices
             },
             "optional": {
                 "mask": ("MASK",),
