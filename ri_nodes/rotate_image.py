@@ -11,7 +11,7 @@ from typing import Optional, Tuple
 
 import torch
 
-from utils.rotation import (
+from ri_utils.rotation import (
     DEFAULT_INTERPOLATION,
     INTERPOLATION_METHODS,
     center_crop,

@@ -1,4 +1,4 @@
-# Utils package for rotate-image ComfyUI custom nodes
+# ri_utils package for rotate-image ComfyUI custom nodes
 from .rotation import (
     INTERPOLATION_METHODS,
     rotate_pil_image,
