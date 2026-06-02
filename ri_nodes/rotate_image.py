@@ -9,20 +9,59 @@ RestoreRotatedImage node needs to reverse the transformation.
 
 from typing import Optional, Tuple
 
+import numpy as np
 import torch
+from PIL import Image
 
-from ri_utils.rotation import (
-    DEFAULT_INTERPOLATION,
-    INTERPOLATION_METHODS,
-    center_crop,
-    mask_tensor_to_pil,
-    pil_to_mask_tensor,
-    pil_to_tensor,
-    rotate_pil_image,
-    rotate_pil_mask,
-    tensor_to_pil,
-)
+# ---------------------------------------------------------------------------
+# Constants — hardcoded so INPUT_TYPES() never depends on a dynamic import
+# ---------------------------------------------------------------------------
 
+_INTERPOLATION_CHOICES = ["NEAREST", "BILINEAR", "BICUBIC", "LANCZOS"]
+_DEFAULT_INTERPOLATION = "BICUBIC"
+
+# PIL resampling filters (PIL.Image.rotate only supports NEAREST/BILINEAR/BICUBIC;
+# LANCZOS is silently promoted to BICUBIC for the rotation step)
+_RESAMPLE_MAP = {
+    "NEAREST":  Image.Resampling.NEAREST,
+    "BILINEAR": Image.Resampling.BILINEAR,
+    "BICUBIC":  Image.Resampling.BICUBIC,
+    "LANCZOS":  Image.Resampling.BICUBIC,  # LANCZOS not supported by rotate()
+}
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _tensor_to_pil(t: torch.Tensor) -> Image.Image:
+    """(H, W, C) float32 [0,1] → PIL RGB"""
+    arr = (t.clamp(0.0, 1.0).cpu().numpy() * 255.0).astype(np.uint8)
+    return Image.fromarray(arr, mode="RGB")
+
+
+def _pil_to_tensor(img: Image.Image) -> torch.Tensor:
+    """PIL RGB → (H, W, C) float32 [0,1]"""
+    return torch.from_numpy(
+        np.array(img.convert("RGB")).astype(np.float32) / 255.0
+    )
+
+
+def _mask_to_pil(t: torch.Tensor) -> Image.Image:
+    """(H, W) float32 [0,1] → PIL L"""
+    arr = (t.clamp(0.0, 1.0).cpu().numpy() * 255.0).astype(np.uint8)
+    return Image.fromarray(arr, mode="L")
+
+
+def _pil_to_mask(img: Image.Image) -> torch.Tensor:
+    """PIL L → (H, W) float32 [0,1]"""
+    return torch.from_numpy(
+        np.array(img.convert("L")).astype(np.float32) / 255.0
+    )
+
+
+# ---------------------------------------------------------------------------
+# Node class
+# ---------------------------------------------------------------------------
 
 class RotateImage:
     """
@@ -53,9 +92,9 @@ class RotateImage:
                     },
                 ),
                 "interpolation": (
-                    list(INTERPOLATION_METHODS.keys()),
-                    {"default": DEFAULT_INTERPOLATION},
-                ),  # COMBO: first element is the list of choices
+                    _INTERPOLATION_CHOICES,
+                    {"default": _DEFAULT_INTERPOLATION},
+                ),
             },
             "optional": {
                 "mask": ("MASK",),
@@ -79,10 +118,9 @@ class RotateImage:
         image:
             ComfyUI IMAGE tensor, shape (B, H, W, C), float32 in [0, 1].
         angle:
-            Rotation angle in degrees.  Positive = counter-clockwise
-            (PIL convention).
+            Rotation angle in degrees.  Positive = counter-clockwise (PIL convention).
         interpolation:
-            One of the keys in INTERPOLATION_METHODS.
+            One of _INTERPOLATION_CHOICES.
         mask:
             Optional ComfyUI MASK tensor, shape (B, H, W), float32 in [0, 1].
 
@@ -90,48 +128,40 @@ class RotateImage:
         -------
         (rotated_image, rotated_mask, rotation_info)
         """
-        resample = INTERPOLATION_METHODS.get(
-            interpolation, INTERPOLATION_METHODS[DEFAULT_INTERPOLATION]
-        )
+        resample = _RESAMPLE_MAP.get(interpolation, _RESAMPLE_MAP[_DEFAULT_INTERPOLATION])
 
         # Original spatial dimensions (from the first image in the batch)
         _, orig_h, orig_w, _ = image.shape
 
+        # --- Rotate images ---
         rotated_images = []
         for i in range(image.shape[0]):
-            pil_img = tensor_to_pil(image[i])
-            rotated = rotate_pil_image(
-                pil_img,
-                angle=angle,
+            pil_img = _tensor_to_pil(image[i])
+            rotated = pil_img.rotate(
+                angle,
                 resample=resample,
                 expand=True,
-                fill_color=(0, 0, 0),
+                fillcolor=(0, 0, 0),
             )
-            rotated_images.append(pil_to_tensor(rotated))
-
-        # Stack back to (B, H', W', C)
+            rotated_images.append(_pil_to_tensor(rotated))
         out_image = torch.stack(rotated_images, dim=0)
 
-        # --- Mask ---
+        # --- Rotate masks ---
         if mask is not None:
             rotated_masks = []
-            # Mask may have a different batch size; handle gracefully
             for i in range(mask.shape[0]):
-                pil_mask = mask_tensor_to_pil(mask[i])
-                rotated_m = rotate_pil_mask(
-                    pil_mask,
-                    angle=angle,
+                pil_mask = _mask_to_pil(mask[i])
+                rotated_m = pil_mask.rotate(
+                    angle,
                     resample=resample,
                     expand=True,
+                    fillcolor=0,
                 )
-                rotated_masks.append(pil_to_mask_tensor(rotated_m))
+                rotated_masks.append(_pil_to_mask(rotated_m))
             out_mask = torch.stack(rotated_masks, dim=0)
         else:
-            # Emit a black (all-zero) mask matching the rotated image size
             _, rh, rw, _ = out_image.shape
-            out_mask = torch.zeros(
-                (image.shape[0], rh, rw), dtype=torch.float32
-            )
+            out_mask = torch.zeros((image.shape[0], rh, rw), dtype=torch.float32)
 
         rotation_info = {
             "angle": angle,

@@ -11,20 +11,68 @@ needed to perform the exact inverse transformation.
 
 from typing import Optional, Tuple
 
+import numpy as np
 import torch
+from PIL import Image
 
-from ri_utils.rotation import (
-    DEFAULT_INTERPOLATION,
-    INTERPOLATION_METHODS,
-    center_crop,
-    mask_tensor_to_pil,
-    pil_to_mask_tensor,
-    pil_to_tensor,
-    rotate_pil_image,
-    rotate_pil_mask,
-    tensor_to_pil,
-)
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
 
+_DEFAULT_INTERPOLATION = "BICUBIC"
+
+# PIL resampling filters (PIL.Image.rotate only supports NEAREST/BILINEAR/BICUBIC;
+# LANCZOS is silently promoted to BICUBIC for the rotation step)
+_RESAMPLE_MAP = {
+    "NEAREST":  Image.Resampling.NEAREST,
+    "BILINEAR": Image.Resampling.BILINEAR,
+    "BICUBIC":  Image.Resampling.BICUBIC,
+    "LANCZOS":  Image.Resampling.BICUBIC,  # LANCZOS not supported by rotate()
+}
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _tensor_to_pil(t: torch.Tensor) -> Image.Image:
+    """(H, W, C) float32 [0,1] → PIL RGB"""
+    arr = (t.clamp(0.0, 1.0).cpu().numpy() * 255.0).astype(np.uint8)
+    return Image.fromarray(arr, mode="RGB")
+
+
+def _pil_to_tensor(img: Image.Image) -> torch.Tensor:
+    """PIL RGB → (H, W, C) float32 [0,1]"""
+    return torch.from_numpy(
+        np.array(img.convert("RGB")).astype(np.float32) / 255.0
+    )
+
+
+def _mask_to_pil(t: torch.Tensor) -> Image.Image:
+    """(H, W) float32 [0,1] → PIL L"""
+    arr = (t.clamp(0.0, 1.0).cpu().numpy() * 255.0).astype(np.uint8)
+    return Image.fromarray(arr, mode="L")
+
+
+def _pil_to_mask(img: Image.Image) -> torch.Tensor:
+    """PIL L → (H, W) float32 [0,1]"""
+    return torch.from_numpy(
+        np.array(img.convert("L")).astype(np.float32) / 255.0
+    )
+
+
+def _center_crop(img: Image.Image, target_w: int, target_h: int) -> Image.Image:
+    """Crop img to target_w × target_h from the centre."""
+    w, h = img.size
+    left = max(0, (w - target_w) // 2)
+    top  = max(0, (h - target_h) // 2)
+    right  = left + min(target_w, w)
+    bottom = top  + min(target_h, h)
+    return img.crop((left, top, right, bottom))
+
+
+# ---------------------------------------------------------------------------
+# Node class
+# ---------------------------------------------------------------------------
 
 class RestoreRotatedImage:
     """
@@ -70,8 +118,7 @@ class RestoreRotatedImage:
         Parameters
         ----------
         image:
-            Processed rotated IMAGE tensor, shape (B, H', W', C),
-            float32 in [0, 1].
+            Processed rotated IMAGE tensor, shape (B, H', W', C), float32 in [0, 1].
         rotation_info:
             Dict produced by RotateImage containing:
               - angle (float): original rotation angle in degrees
@@ -83,61 +130,45 @@ class RestoreRotatedImage:
 
         Returns
         -------
-        (restored_image, restored_mask)
-            Both cropped to (original_height, original_width).
+        (restored_image, restored_mask) — both cropped to (original_height, original_width).
         """
         angle: float = rotation_info["angle"]
-        orig_w: int = rotation_info["original_width"]
-        orig_h: int = rotation_info["original_height"]
-        interpolation: str = rotation_info.get("interpolation", DEFAULT_INTERPOLATION)
+        orig_w: int  = rotation_info["original_width"]
+        orig_h: int  = rotation_info["original_height"]
+        interpolation: str = rotation_info.get("interpolation", _DEFAULT_INTERPOLATION)
 
-        resample = INTERPOLATION_METHODS.get(
-            interpolation, INTERPOLATION_METHODS[DEFAULT_INTERPOLATION]
-        )
-
-        # Reverse angle: rotate back by -angle
+        resample = _RESAMPLE_MAP.get(interpolation, _RESAMPLE_MAP[_DEFAULT_INTERPOLATION])
         reverse_angle = -angle
 
+        # --- Restore images ---
         restored_images = []
         for i in range(image.shape[0]):
-            pil_img = tensor_to_pil(image[i])
-
-            # Step 1: rotate back.
-            # We use expand=True so the full rotated content is visible,
-            # then centre-crop to the original dimensions.
-            # This correctly handles cases where the processed image has
-            # slightly different dimensions than the original rotated canvas
-            # (e.g. after upscaling or other size-altering nodes).
-            rotated_back = rotate_pil_image(
-                pil_img,
-                angle=reverse_angle,
+            pil_img = _tensor_to_pil(image[i])
+            rotated_back = pil_img.rotate(
+                reverse_angle,
                 resample=resample,
                 expand=True,
-                fill_color=(0, 0, 0),
+                fillcolor=(0, 0, 0),
             )
-
-            # Step 2: centre-crop to original dimensions
-            cropped = center_crop(rotated_back, orig_w, orig_h)
-            restored_images.append(pil_to_tensor(cropped))
-
+            cropped = _center_crop(rotated_back, orig_w, orig_h)
+            restored_images.append(_pil_to_tensor(cropped))
         out_image = torch.stack(restored_images, dim=0)
 
-        # --- Mask ---
+        # --- Restore masks ---
         if mask is not None:
             restored_masks = []
             for i in range(mask.shape[0]):
-                pil_mask = mask_tensor_to_pil(mask[i])
-                rotated_back_m = rotate_pil_mask(
-                    pil_mask,
-                    angle=reverse_angle,
+                pil_mask = _mask_to_pil(mask[i])
+                rotated_back_m = pil_mask.rotate(
+                    reverse_angle,
                     resample=resample,
                     expand=True,
+                    fillcolor=0,
                 )
-                cropped_m = center_crop(rotated_back_m, orig_w, orig_h)
-                restored_masks.append(pil_to_mask_tensor(cropped_m))
+                cropped_m = _center_crop(rotated_back_m, orig_w, orig_h)
+                restored_masks.append(_pil_to_mask(cropped_m))
             out_mask = torch.stack(restored_masks, dim=0)
         else:
-            # Emit a black (all-zero) mask matching the restored image size
             out_mask = torch.zeros(
                 (image.shape[0], orig_h, orig_w), dtype=torch.float32
             )
