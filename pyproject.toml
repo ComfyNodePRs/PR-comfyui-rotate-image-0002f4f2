@@ -1,0 +1,19 @@
+[project]
+name = "comfyui-rotate-image"
+version = "1.0.0"
+description = "ComfyUI custom nodes for angle-based image rotation with high-quality interpolation and lossless restoration"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+
+# All dependencies are already bundled with ComfyUI; listed here for reference.
+dependencies = ["torch", "Pillow", "numpy"]
+
+[project.urls]
+Repository = "https://github.com/YOUR_USERNAME/comfyui-rotate-image"
+Issues = "https://github.com/YOUR_USERNAME/comfyui-rotate-image/issues"
+
+[tool.comfy]
+PublisherId = ""
+DisplayName = "Rotate Image"
+Icon = ""

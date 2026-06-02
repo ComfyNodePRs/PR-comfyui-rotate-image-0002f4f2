@@ -1,0 +1,5 @@
+# All dependencies below are already bundled with a standard ComfyUI installation.
+# This file is provided for ComfyUI Manager compatibility.
+Pillow
+numpy
+torch
